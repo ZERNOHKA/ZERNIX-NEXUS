@@ -12,7 +12,7 @@ class AdvancedFrame(ctk.CTkFrame):
     с внутренним переключателем, без дублирования логики строк действий.
     """
 
-    def __init__(self, master, tr, system_rows, gaming_rows, apply_preset_callback):
+    def __init__(self, master, tr, system_rows, gaming_rows, apply_preset_callback, *, read_only=False):
         super().__init__(
             master,
             fg_color=Theme.COLORS["page_bg"],
@@ -71,7 +71,7 @@ class AdvancedFrame(ctk.CTkFrame):
 
         self.system_page = SystemFrame(self.content_host, tr, system_rows)
         self.gaming_page = GamingFrame(self.content_host, tr, gaming_rows)
-        self.presets_page = PresetsFrame(self.content_host, tr, apply_preset_callback)
+        self.presets_page = PresetsFrame(self.content_host, tr, apply_preset_callback, read_only=read_only)
 
         self.system_page.grid(row=0, column=0, sticky="nsew")
         self.gaming_page.grid(row=0, column=0, sticky="nsew")

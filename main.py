@@ -22,6 +22,7 @@ from licensing import (
     OFFLINE_ROLLBACK_RESULT,
     check_license,
     ensure_license_or_exit,
+    is_demo_mode_enabled,
     get_hwid as get_server_hwid,
     read_saved_license_key,
     save_license_key,
@@ -425,7 +426,7 @@ class ZernixNexusApp(ctk.CTk):
         self.after(250, self._offer_first_activation_backup_if_needed)
 
     def _has_valid_license(self) -> bool:
-        return self._demo_mode or bool(read_saved_license_key())
+        return not self._demo_mode and bool(read_saved_license_key())
 
     def __init__(self, offline_rollback: bool = False, demo_mode: bool = False):
         super().__init__()
@@ -480,7 +481,7 @@ class ZernixNexusApp(ctk.CTk):
         self._refresh_status_cards()
         self._animate_graphs()
         self._schedule_status_refresh()
-        if not is_admin():
+        if not self._demo_mode and not is_admin():
             self._append_log(f"⚠️ {self.tr('admin_warning')}")
 
         if self._demo_mode:
@@ -708,6 +709,8 @@ class ZernixNexusApp(ctk.CTk):
         self.telegram_desc_label.configure(text=self.tr("telegram_desc"))
         self.telegram_join_button.configure(text=self.tr("telegram_join"))
         self.dashboard_page.apply_language(self.tr)
+        if self._demo_mode:
+            self.dashboard_page.hero_subtitle.configure(text=self.tr("demo_mode_banner"))
         self.advanced_page.apply_language(self.tr)
         self.license_page.apply_language(self.tr, self._has_valid_license())
         self.log_box.configure(state="normal")
@@ -921,21 +924,29 @@ class ZernixNexusApp(ctk.CTk):
             system_actions,
             gaming_actions,
             self._apply_preset,
+            read_only=self._demo_mode,
         )
         self.license_page = LicenseFrame(
             self.main_panel,
             self.tr,
             SERVER_LICENSE_PATH,
-            get_server_hwid(),
+            "" if self._demo_mode else get_server_hwid(),
             self._has_valid_license(),
             self._activate_license_from_tab,
             self._deactivate_license_from_tab,
             self._copy_hwid_to_clipboard,
+            demo_mode=self._demo_mode,
         )
-        if self._demo_mode:
-            self.license_page.enable_demo_access()
+
+    def _block_demo_action(self) -> bool:
+        if not self._demo_mode:
+            return False
+        self._append_log(self.tr("demo_mode_banner"))
+        return True
 
     def _start_kernel_latency_boost_action(self):
+        if self._block_demo_action():
+            return
         if not is_admin():
             messagebox.showwarning(self.tr("kernel_latency_warn_title"), self.tr("kernel_latency_need_admin"))
             return
@@ -951,6 +962,8 @@ class ZernixNexusApp(ctk.CTk):
             pass
 
     def _start_async_action(self, label: str, func):
+        if self._block_demo_action():
+            return
         if self._offline_rollback and label not in _OFFLINE_ROLLBACK_ALLOWED_ACTIONS:
             self._append_log(self.tr("offline_action_blocked"))
             return
@@ -965,6 +978,8 @@ class ZernixNexusApp(ctk.CTk):
         worker.start()
 
     def _run_experimental_action(self, label: str, action_title_key: str, func):
+        if self._block_demo_action():
+            return
         warning_text = self.tr("experimental_warning_text").format(action=self.tr(action_title_key))
         if not messagebox.askyesno(self.tr("experimental_warning_title"), warning_text):
             self._append_log(f"{label}: skipped by user.")
@@ -972,6 +987,8 @@ class ZernixNexusApp(ctk.CTk):
         self._start_async_action(label, lambda f=func: run_experimental_tweak_safely(f, self.tr(action_title_key)))
 
     def _apply_preset(self, preset_key: str):
+        if self._block_demo_action():
+            return
         if self._offline_rollback and preset_key != "work_restore":
             self._append_log(self.tr("offline_action_blocked"))
             return
@@ -1022,8 +1039,7 @@ class ZernixNexusApp(ctk.CTk):
         self.after(0, self._refresh_status_cards)
 
     def _activate_license_from_tab(self):
-        if self._demo_mode:
-            self._append_log(self.tr("demo_mode_banner"))
+        if self._block_demo_action():
             return
         key = self.license_page.entry.get().strip()
         ok, msg = check_license(key)
@@ -1042,8 +1058,7 @@ class ZernixNexusApp(ctk.CTk):
             messagebox.showerror("License", msg)
 
     def _deactivate_license_from_tab(self):
-        if self._demo_mode:
-            self._append_log(self.tr("demo_mode_banner"))
+        if self._block_demo_action():
             return
         confirmed = messagebox.askyesno(
             "License",
@@ -1065,6 +1080,8 @@ class ZernixNexusApp(ctk.CTk):
         self._build_license_overlay()
 
     def _copy_hwid_to_clipboard(self):
+        if self._block_demo_action():
+            return
         hwid = get_server_hwid()
         self._clipboard_callback(hwid)
         self._append_log(self.tr("license_hwid_copied"))
@@ -1201,6 +1218,8 @@ class ZernixNexusApp(ctk.CTk):
         self._start_async_action("rollback_after_gaming", run_work_restore_preset)
 
     def _start_optimization(self):
+        if self._block_demo_action():
+            return
         if self._offline_rollback:
             self._append_log(self.tr("offline_action_blocked"))
             return
@@ -1338,7 +1357,7 @@ if __name__ == "__main__":
         os.environ["ZERNIX_PORTFOLIO_MODE"] = "1"
     if "--safe-rollback" in sys.argv:
         os.environ["ZERNIX_OFFLINE_ROLLBACK"] = "1"
-    if not is_admin():
+    if not is_demo_mode_enabled() and not is_admin():
         startup_language = detect_windows_ui_language()
         messagebox.showwarning(
             "Admin recommended",

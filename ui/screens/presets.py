@@ -6,7 +6,7 @@ from ui.widgets import Tooltip
 
 
 class PresetsFrame(ctk.CTkFrame):
-    def __init__(self, master, tr, apply_preset_callback):
+    def __init__(self, master, tr, apply_preset_callback, *, read_only=False):
         super().__init__(
             master,
             fg_color=Theme.COLORS["page_bg"],
@@ -44,10 +44,11 @@ class PresetsFrame(ctk.CTkFrame):
         self._dev_switch = ctk.CTkSwitch(
             dev_row,
             text=self.tr("preset_developer_vm"),
-            command=self._on_developer_toggle,
+            command=None if read_only else self._on_developer_toggle,
+            state="disabled" if read_only else "normal",
         )
         self._dev_switch.pack(anchor="w")
-        if preserve_virtualization_enabled():
+        if not read_only and preserve_virtualization_enabled():
             self._dev_switch.select()
         else:
             self._dev_switch.deselect()

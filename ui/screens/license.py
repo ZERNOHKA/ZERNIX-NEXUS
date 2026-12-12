@@ -15,6 +15,8 @@ class LicenseFrame(ctk.CTkFrame):
         activate_command,
         deactivate_command,
         copy_hwid_command,
+        *,
+        demo_mode: bool = False,
     ):
         super().__init__(
             master,
@@ -24,6 +26,7 @@ class LicenseFrame(ctk.CTkFrame):
             border_color=Theme.COLORS["border_light"],
         )
         self.tr = tr
+        self.demo_mode = demo_mode
         self.license_path = license_path
         self.hwid = hwid
         self.activate_command = activate_command
@@ -47,6 +50,15 @@ class LicenseFrame(ctk.CTkFrame):
 
         self.status_label = ctk.CTkLabel(self.card, text="", font=("Segoe UI", 16, "bold"), text_color="#15181B")
         self.status_label.pack(anchor="w", padx=16, pady=(14, 6))
+        if self.demo_mode:
+            self.server_hint_label = ctk.CTkLabel(
+                self.card, text=self.tr("license_demo_hint"), font=Theme.FONTS["body"],
+                text_color="#5A6470", wraplength=600, justify="left",
+            )
+            self.server_hint_label.pack(anchor="w", padx=16, pady=(0, 14))
+            self.update_status(is_active)
+            return
+
         self.hwid_label = ctk.CTkLabel(self.card, text=f"HWID: {self.hwid}", font=Theme.FONTS["mono"], text_color="#5A6470")
         self.hwid_label.pack(anchor="w", padx=16, pady=(0, 4))
         self.hwid_label.bind("<Button-1>", lambda _event: self.copy_hwid_command())
@@ -97,6 +109,9 @@ class LicenseFrame(ctk.CTkFrame):
         self.update_status(is_active)
 
     def update_status(self, is_active: bool):
+        if self.demo_mode:
+            self.status_label.configure(text=self.tr("license_demo"))
+            return
         status_text = self.tr("license_active") if is_active else self.tr("license_inactive")
         self.status_label.configure(text=f"{self.tr('license_status')}: {status_text}")
         self.file_label.configure(text=f"{self.tr('license_file')}: {self.license_path}")
@@ -104,11 +119,14 @@ class LicenseFrame(ctk.CTkFrame):
     def apply_language(self, tr, is_active: bool):
         self.tr = tr
         self.title_label.configure(text=self.tr("license_title"))
+        self.update_status(is_active)
+        if self.demo_mode:
+            self.server_hint_label.configure(text=self.tr("license_demo_hint"))
+            return
         self.entry.configure(placeholder_text=self.tr("license_placeholder"))
         self.activate_button.configure(text=self.tr("license_activate"))
         self.deactivate_button.configure(text=self.tr("license_remove"))
         self.server_hint_label.configure(text=self.tr("license_server_hint"))
-        self.update_status(is_active)
 
     def _paste_license_key(self, _event=None):
         try:
