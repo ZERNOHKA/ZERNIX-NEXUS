@@ -13,6 +13,9 @@ import platform
 import wmi
 import ctypes
 from ctypes import wintypes
+
+from core.monitoring import read_gpu_names
+
 try:
     import win32api
 except Exception:
@@ -389,27 +392,9 @@ def get_system_info():
             return cleaned or "Нет данных"
 
         def _get_all_gpu_names() -> str:
-            try:
-                res = subprocess.run(
-                    "wmic path win32_VideoController get name",
-                    shell=True,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    creationflags=HIDDEN_PROCESS_FLAGS,
-                )
-                lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
-                gpu_list = []
-                for ln in lines:
-                    low = ln.lower()
-                    if low == "name":
-                        continue
-                    if ln not in gpu_list:
-                        gpu_list.append(ln)
-                if gpu_list:
-                    return " + ".join(gpu_list)
-            except Exception:
-                pass
+            gpu_list = read_gpu_names()
+            if gpu_list:
+                return " + ".join(gpu_list)
 
             try:
                 controllers = wmi.WMI().Win32_VideoController()

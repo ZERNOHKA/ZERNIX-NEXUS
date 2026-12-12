@@ -91,3 +91,20 @@ class DemoTests(unittest.TestCase):
         self.assertIn(app.tr("license_active"), screen.status_label.cget("text"))
         self.assertEqual(screen.activate_button.cget("text"), app.tr("license_activate"))
         self.assertEqual(screen.deactivate_button.cget("text"), app.tr("license_remove"))
+
+    def test_dashboard_clears_stale_gpu_reading_then_recovers(self):
+        app = self.app
+        card = app.dashboard_page.monitor_cards["gpu"]
+        with (
+            patch("main.psutil.cpu_percent", return_value=15),
+            patch("main.psutil.virtual_memory", return_value=Mock(percent=50, used=1024, total=2048)),
+            patch.object(app, "_get_cpu_temp", return_value=None),
+            patch("main.read_gpu_stats", side_effect=[(80, 73), (None, None), (0, 42)]),
+        ):
+            for expected in ("80%", "\u2014", "0%"):
+                snapshot = app._get_hardware_snapshot()
+                app.dashboard_page.update_hardware_snapshot(snapshot)
+                self.assertEqual(card["value"].cget("text"), expected)
+                if snapshot["gpu"] is None:
+                    self.assertEqual(card["sub"].cget("text"), app.tr("temperature_na"))
+                    self.assertEqual(card["progress"].get(), 0)

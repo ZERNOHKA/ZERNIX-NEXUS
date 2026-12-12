@@ -91,6 +91,7 @@ from core.logic import (
     is_debugger_present,
     verify_exe_integrity,
 )
+from core.monitoring import read_gpu_stats, read_thermal_zone
 from core.utils import resource_path
 from ui.assets import load_ui_assets
 from ui.widgets import bind_license_entry_hotkeys
@@ -190,39 +191,10 @@ class ZernixNexusApp(ctk.CTk):
             pass
         return fallback
 
-    def _get_gpu_stats(self):
-        now = time.time()
-        if (now - self._gpu_probe_ts) < 1.8:
-            return self._cached_gpu_usage, self._cached_gpu_temp
-        try:
-            result = subprocess.run(
-                'nvidia-smi --query-gpu=utilization.gpu,temperature.gpu --format=csv,noheader,nounits',
-                shell=True,
-                capture_output=True,
-                text=True,
-                check=False,
-                creationflags=HIDDEN_PROCESS_FLAGS,
-            )
-            raw = (result.stdout or "").strip().splitlines()
-            if raw:
-                parts = [part.strip() for part in raw[0].split(",")]
-                usage = float(parts[0]) if parts and parts[0] else None
-                temp = float(parts[1]) if len(parts) > 1 and parts[1] else None
-                self._cached_gpu_usage = usage
-                self._cached_gpu_temp = temp
-                self._gpu_probe_ts = now
-                return usage, temp
-        except Exception:
-            pass
-        self._gpu_probe_ts = now
-        return self._cached_gpu_usage, self._cached_gpu_temp
-
     def _get_cpu_temp(self):
         try:
             sensors = psutil.sensors_temperatures(fahrenheit=False) or {}
         except Exception:
-            sensors = {}
-        if not sensors:
             sensors = {}
         preferred = ("coretemp", "k10temp", "cpu_thermal", "acpitz")
         entries = []
@@ -244,33 +216,7 @@ class ZernixNexusApp(ctk.CTk):
                 temps.append(value)
         if temps:
             return max(temps)
-        # Fallback for many Windows systems where psutil sensors are unavailable.
-        try:
-            result = subprocess.run(
-                "wmic /namespace:\\\\root\\wmi PATH MSAcpi_ThermalZoneTemperature get CurrentTemperature /value",
-                shell=True,
-                capture_output=True,
-                text=True,
-                check=False,
-                creationflags=HIDDEN_PROCESS_FLAGS,
-            )
-            values = []
-            for line in (result.stdout or "").splitlines():
-                if "=" not in line:
-                    continue
-                _, raw = line.split("=", 1)
-                raw = raw.strip()
-                if not raw.isdigit():
-                    continue
-                kelvin_x10 = float(raw)
-                celsius = (kelvin_x10 / 10.0) - 273.15
-                if -10.0 <= celsius <= 130.0:
-                    values.append(celsius)
-            if values:
-                return max(values)
-        except Exception:
-            pass
-        return None
+        return read_thermal_zone()
 
     def _get_hardware_snapshot(self):
         try:
@@ -287,21 +233,12 @@ class ZernixNexusApp(ctk.CTk):
             ram_total_gb = None
             ram_used_gb = None
         cpu_temp = self._get_cpu_temp()
-        gpu, gpu_temp = self._get_gpu_stats()
-        if gpu is None:
-            gpu = self._last_known_gpu_usage
-            gpu_available = self._gpu_source_available
-        else:
-            self._last_known_gpu_usage = float(gpu)
-            self._gpu_source_available = True
-            gpu_available = True
-        if not gpu_available:
-            gpu_temp = None
+        gpu, gpu_temp = read_gpu_stats()
         return {
             "cpu": cpu,
             "gpu": gpu,
             "ram": ram,
-            "gpu_available": gpu_available,
+            "gpu_available": gpu is not None,
             "cpu_temp": cpu_temp,
             "gpu_temp": gpu_temp,
             "ram_total_gb": ram_total_gb,
@@ -454,12 +391,7 @@ class ZernixNexusApp(ctk.CTk):
         self._active_actions = 0
         self._action_lock = threading.Lock()
         self._hardware_lock = threading.Lock()
-        self._hardware_snapshot_cache = {"cpu": 0.0, "gpu": 0.0, "ram": 0.0}
-        self._last_known_gpu_usage = 0.0
-        self._gpu_source_available = False
-        self._cached_gpu_usage = None
-        self._cached_gpu_temp = None
-        self._gpu_probe_ts = 0.0
+        self._hardware_snapshot_cache = {"cpu": 0.0, "gpu": None, "ram": 0.0}
         self._status_refresh_in_flight = False
         self.license_overlay = None
         self._secure_boot_warned = False
