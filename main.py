@@ -326,7 +326,7 @@ class ZernixNexusApp(ctk.CTk):
         try:
             snapshot = check_system_status()
         except Exception as exc:
-            self.after(0, lambda: self._append_log(f"Status refresh failed: {exc}"))
+            self.after(0, self._append_log, f"Status refresh failed: {exc}")
         else:
             self.after(0, lambda data=snapshot: self.dashboard_page.refresh_status_cards(data, self.current_language))
             if snapshot.get("secure_boot_enabled") is False and not self._secure_boot_warned:
