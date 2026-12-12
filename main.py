@@ -22,6 +22,7 @@ from licensing import (
     OFFLINE_ROLLBACK_RESULT,
     check_license,
     ensure_license_or_exit,
+    is_demo_mode_enabled,
     get_hwid as get_server_hwid,
     read_saved_license_key,
     save_license_key,
@@ -90,6 +91,7 @@ from core.logic import (
     is_debugger_present,
     verify_exe_integrity,
 )
+from core.monitoring import read_gpu_stats, read_thermal_zone
 from core.utils import resource_path
 from ui.assets import load_ui_assets
 from ui.widgets import bind_license_entry_hotkeys
@@ -189,39 +191,10 @@ class ZernixNexusApp(ctk.CTk):
             pass
         return fallback
 
-    def _get_gpu_stats(self):
-        now = time.time()
-        if (now - self._gpu_probe_ts) < 1.8:
-            return self._cached_gpu_usage, self._cached_gpu_temp
-        try:
-            result = subprocess.run(
-                'nvidia-smi --query-gpu=utilization.gpu,temperature.gpu --format=csv,noheader,nounits',
-                shell=True,
-                capture_output=True,
-                text=True,
-                check=False,
-                creationflags=HIDDEN_PROCESS_FLAGS,
-            )
-            raw = (result.stdout or "").strip().splitlines()
-            if raw:
-                parts = [part.strip() for part in raw[0].split(",")]
-                usage = float(parts[0]) if parts and parts[0] else None
-                temp = float(parts[1]) if len(parts) > 1 and parts[1] else None
-                self._cached_gpu_usage = usage
-                self._cached_gpu_temp = temp
-                self._gpu_probe_ts = now
-                return usage, temp
-        except Exception:
-            pass
-        self._gpu_probe_ts = now
-        return self._cached_gpu_usage, self._cached_gpu_temp
-
     def _get_cpu_temp(self):
         try:
             sensors = psutil.sensors_temperatures(fahrenheit=False) or {}
         except Exception:
-            sensors = {}
-        if not sensors:
             sensors = {}
         preferred = ("coretemp", "k10temp", "cpu_thermal", "acpitz")
         entries = []
@@ -243,33 +216,7 @@ class ZernixNexusApp(ctk.CTk):
                 temps.append(value)
         if temps:
             return max(temps)
-        # Fallback for many Windows systems where psutil sensors are unavailable.
-        try:
-            result = subprocess.run(
-                "wmic /namespace:\\\\root\\wmi PATH MSAcpi_ThermalZoneTemperature get CurrentTemperature /value",
-                shell=True,
-                capture_output=True,
-                text=True,
-                check=False,
-                creationflags=HIDDEN_PROCESS_FLAGS,
-            )
-            values = []
-            for line in (result.stdout or "").splitlines():
-                if "=" not in line:
-                    continue
-                _, raw = line.split("=", 1)
-                raw = raw.strip()
-                if not raw.isdigit():
-                    continue
-                kelvin_x10 = float(raw)
-                celsius = (kelvin_x10 / 10.0) - 273.15
-                if -10.0 <= celsius <= 130.0:
-                    values.append(celsius)
-            if values:
-                return max(values)
-        except Exception:
-            pass
-        return None
+        return read_thermal_zone()
 
     def _get_hardware_snapshot(self):
         try:
@@ -286,21 +233,12 @@ class ZernixNexusApp(ctk.CTk):
             ram_total_gb = None
             ram_used_gb = None
         cpu_temp = self._get_cpu_temp()
-        gpu, gpu_temp = self._get_gpu_stats()
-        if gpu is None:
-            gpu = self._last_known_gpu_usage
-            gpu_available = self._gpu_source_available
-        else:
-            self._last_known_gpu_usage = float(gpu)
-            self._gpu_source_available = True
-            gpu_available = True
-        if not gpu_available:
-            gpu_temp = None
+        gpu, gpu_temp = read_gpu_stats()
         return {
             "cpu": cpu,
             "gpu": gpu,
             "ram": ram,
-            "gpu_available": gpu_available,
+            "gpu_available": gpu is not None,
             "cpu_temp": cpu_temp,
             "gpu_temp": gpu_temp,
             "ram_total_gb": ram_total_gb,
@@ -326,7 +264,7 @@ class ZernixNexusApp(ctk.CTk):
         try:
             snapshot = check_system_status()
         except Exception as exc:
-            self.after(0, lambda: self._append_log(f"Status refresh failed: {exc}"))
+            self.after(0, self._append_log, f"Status refresh failed: {exc}")
         else:
             self.after(0, lambda data=snapshot: self.dashboard_page.refresh_status_cards(data, self.current_language))
             if snapshot.get("secure_boot_enabled") is False and not self._secure_boot_warned:
@@ -425,7 +363,7 @@ class ZernixNexusApp(ctk.CTk):
         self.after(250, self._offer_first_activation_backup_if_needed)
 
     def _has_valid_license(self) -> bool:
-        return self._demo_mode or bool(read_saved_license_key())
+        return not self._demo_mode and bool(read_saved_license_key())
 
     def __init__(self, offline_rollback: bool = False, demo_mode: bool = False):
         super().__init__()
@@ -453,12 +391,7 @@ class ZernixNexusApp(ctk.CTk):
         self._active_actions = 0
         self._action_lock = threading.Lock()
         self._hardware_lock = threading.Lock()
-        self._hardware_snapshot_cache = {"cpu": 0.0, "gpu": 0.0, "ram": 0.0}
-        self._last_known_gpu_usage = 0.0
-        self._gpu_source_available = False
-        self._cached_gpu_usage = None
-        self._cached_gpu_temp = None
-        self._gpu_probe_ts = 0.0
+        self._hardware_snapshot_cache = {"cpu": 0.0, "gpu": None, "ram": 0.0}
         self._status_refresh_in_flight = False
         self.license_overlay = None
         self._secure_boot_warned = False
@@ -480,7 +413,7 @@ class ZernixNexusApp(ctk.CTk):
         self._refresh_status_cards()
         self._animate_graphs()
         self._schedule_status_refresh()
-        if not is_admin():
+        if not self._demo_mode and not is_admin():
             self._append_log(f"⚠️ {self.tr('admin_warning')}")
 
         if self._demo_mode:
@@ -708,6 +641,8 @@ class ZernixNexusApp(ctk.CTk):
         self.telegram_desc_label.configure(text=self.tr("telegram_desc"))
         self.telegram_join_button.configure(text=self.tr("telegram_join"))
         self.dashboard_page.apply_language(self.tr)
+        if self._demo_mode:
+            self.dashboard_page.hero_subtitle.configure(text=self.tr("demo_mode_banner"))
         self.advanced_page.apply_language(self.tr)
         self.license_page.apply_language(self.tr, self._has_valid_license())
         self.log_box.configure(state="normal")
@@ -921,21 +856,29 @@ class ZernixNexusApp(ctk.CTk):
             system_actions,
             gaming_actions,
             self._apply_preset,
+            read_only=self._demo_mode,
         )
         self.license_page = LicenseFrame(
             self.main_panel,
             self.tr,
             SERVER_LICENSE_PATH,
-            get_server_hwid(),
+            "" if self._demo_mode else get_server_hwid(),
             self._has_valid_license(),
             self._activate_license_from_tab,
             self._deactivate_license_from_tab,
             self._copy_hwid_to_clipboard,
+            demo_mode=self._demo_mode,
         )
-        if self._demo_mode:
-            self.license_page.enable_demo_access()
+
+    def _block_demo_action(self) -> bool:
+        if not self._demo_mode:
+            return False
+        self._append_log(self.tr("demo_mode_banner"))
+        return True
 
     def _start_kernel_latency_boost_action(self):
+        if self._block_demo_action():
+            return
         if not is_admin():
             messagebox.showwarning(self.tr("kernel_latency_warn_title"), self.tr("kernel_latency_need_admin"))
             return
@@ -951,6 +894,8 @@ class ZernixNexusApp(ctk.CTk):
             pass
 
     def _start_async_action(self, label: str, func):
+        if self._block_demo_action():
+            return
         if self._offline_rollback and label not in _OFFLINE_ROLLBACK_ALLOWED_ACTIONS:
             self._append_log(self.tr("offline_action_blocked"))
             return
@@ -965,6 +910,8 @@ class ZernixNexusApp(ctk.CTk):
         worker.start()
 
     def _run_experimental_action(self, label: str, action_title_key: str, func):
+        if self._block_demo_action():
+            return
         warning_text = self.tr("experimental_warning_text").format(action=self.tr(action_title_key))
         if not messagebox.askyesno(self.tr("experimental_warning_title"), warning_text):
             self._append_log(f"{label}: skipped by user.")
@@ -972,6 +919,8 @@ class ZernixNexusApp(ctk.CTk):
         self._start_async_action(label, lambda f=func: run_experimental_tweak_safely(f, self.tr(action_title_key)))
 
     def _apply_preset(self, preset_key: str):
+        if self._block_demo_action():
+            return
         if self._offline_rollback and preset_key != "work_restore":
             self._append_log(self.tr("offline_action_blocked"))
             return
@@ -1022,8 +971,7 @@ class ZernixNexusApp(ctk.CTk):
         self.after(0, self._refresh_status_cards)
 
     def _activate_license_from_tab(self):
-        if self._demo_mode:
-            self._append_log(self.tr("demo_mode_banner"))
+        if self._block_demo_action():
             return
         key = self.license_page.entry.get().strip()
         ok, msg = check_license(key)
@@ -1042,8 +990,7 @@ class ZernixNexusApp(ctk.CTk):
             messagebox.showerror("License", msg)
 
     def _deactivate_license_from_tab(self):
-        if self._demo_mode:
-            self._append_log(self.tr("demo_mode_banner"))
+        if self._block_demo_action():
             return
         confirmed = messagebox.askyesno(
             "License",
@@ -1065,6 +1012,8 @@ class ZernixNexusApp(ctk.CTk):
         self._build_license_overlay()
 
     def _copy_hwid_to_clipboard(self):
+        if self._block_demo_action():
+            return
         hwid = get_server_hwid()
         self._clipboard_callback(hwid)
         self._append_log(self.tr("license_hwid_copied"))
@@ -1201,6 +1150,8 @@ class ZernixNexusApp(ctk.CTk):
         self._start_async_action("rollback_after_gaming", run_work_restore_preset)
 
     def _start_optimization(self):
+        if self._block_demo_action():
+            return
         if self._offline_rollback:
             self._append_log(self.tr("offline_action_blocked"))
             return
@@ -1338,7 +1289,7 @@ if __name__ == "__main__":
         os.environ["ZERNIX_PORTFOLIO_MODE"] = "1"
     if "--safe-rollback" in sys.argv:
         os.environ["ZERNIX_OFFLINE_ROLLBACK"] = "1"
-    if not is_admin():
+    if not is_demo_mode_enabled() and not is_admin():
         startup_language = detect_windows_ui_language()
         messagebox.showwarning(
             "Admin recommended",
